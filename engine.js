@@ -303,3 +303,75 @@ export function validateWorld(world) {
     }
     return { ok: true };
 }
+
+const AFFINITY_LOVE = 60, AFFINITY_FRIEND = 20, AFFINITY_HOSTILE = -20;
+
+export function edgeTone({ affinity, status }) {
+    if (status === 'ex') return 'ex';
+    if (affinity >= AFFINITY_LOVE) return 'love';
+    if (affinity >= AFFINITY_FRIEND) return 'friend';
+    return affinity <= AFFINITY_HOSTILE ? 'hostile' : 'neutral';
+}
+
+export function graphEdges(world, { minAffinity = 0, hideStrangers = true } = {}) {
+    const ids = Object.keys(world.participants), edges = [];
+    for (const [i, a] of ids.entries()) {
+        for (const b of ids.slice(i + 1)) {
+            const ab = relation(world, a, b), ba = relation(world, b, a);
+            const shared = intimacy(world, a, b);
+            const strength = Math.max(Math.abs(ab.affinity), Math.abs(ba.affinity));
+            if (hideStrangers && !strength && !shared && ab.status === 'stranger' && ba.status === 'stranger') continue;
+            if (strength < minAffinity && !symmetric(ab.status) && !symmetric(ba.status)) continue;
+            edges.push({ a, b, ab, ba, intimacy: shared });
+        }
+    }
+    return edges;
+}
+
+export function characterSummary(world, avatar) {
+    const others = Object.hasOwn(world.participants, avatar)
+        ? Object.keys(world.participants).filter(id => id !== avatar) : [];
+    const outgoing = others.map(id => ({ avatar: id, ...relation(world, avatar, id) }));
+    const incoming = others.map(id => ({ avatar: id, ...relation(world, id, avatar) }));
+    const events = world.events.filter(e => (e.a === avatar || e.b === avatar)
+        && [e.a, e.b].every(id => Object.hasOwn(world.participants, id)));
+    return {
+        partner: outgoing.find(r => r.status === 'dating')?.avatar ?? null,
+        exes: outgoing.filter(r => r.status === 'ex').map(r => r.avatar),
+        likes: outgoing.filter(r => r.affinity > 0).sort((a, b) => b.affinity - a.affinity).slice(0, 3),
+        dislikes: outgoing.filter(r => r.affinity < 0).sort((a, b) => a.affinity - b.affinity).slice(0, 3),
+        admirers: incoming.filter(r => r.status === 'crush').map(r => r.avatar),
+        receivedAverage: others.length ? Math.round(incoming.reduce((sum, r) => sum + r.affinity, 0) / others.length) : 0,
+        eventCount: events.length,
+        lastEvent: events.at(-1) ?? null,
+    };
+}
+
+export function filterEvents(world, { avatar, partner, query, onlyStatusChanges, order = 'desc' } = {}) {
+    const keyword = query?.trim().toLocaleLowerCase();
+    const events = world.events.filter(e => {
+        if (avatar && e.a !== avatar && e.b !== avatar) return false;
+        if (avatar && partner && (e.a === avatar ? e.b : e.a) !== partner) return false;
+        if (keyword && !e.summary.toLocaleLowerCase().includes(keyword)) return false;
+        return !onlyStatusChanges || [...statusFields, 'rejected'].some(field => Object.hasOwn(e.changes, field));
+    });
+    return order === 'asc' ? events : events.reverse();
+}
+
+export function eventGroups(events) {
+    const groups = new Map();
+    for (const event of events) {
+        if (!groups.has(event.turn)) groups.set(event.turn, []);
+        groups.get(event.turn).push(event);
+    }
+    return Array.from(groups, ([turn, entries]) => ({
+        title: `第 ${turn} 輪｜${new Date(entries[0].time).toLocaleString()}`, entries,
+    }));
+}
+
+export function eventsToText(world, events) {
+    const name = id => world.participants[id]?.name ?? id;
+    return eventGroups(events).map(({ title, entries }) => [
+        title, ...entries.map(e => `- ${name(e.a)} × ${name(e.b)}：${e.summary}（${describeChanges(world, e)}）`),
+    ].join('\n')).join('\n\n');
+}

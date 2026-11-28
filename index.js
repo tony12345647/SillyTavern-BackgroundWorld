@@ -1,7 +1,8 @@
 import { extension_settings, extensionTypes, getContext } from '../../../extensions.js';
+import { portrait, setupWorldViews } from './views.js';
 import { createChannel, listModels, normalizeChannel, reasoningEfforts, requestChannel } from './api.js';
 import {
-    applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults, describeChanges,
+    applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults,
     editRelation, extensionFolderName, intimacy, parseTickResponse, pickPairs, relation, setParticipant, statuses, validateWorld,
 } from './engine.js';
 
@@ -290,17 +291,17 @@ const managerHtml = `
     <div class="bgw-characters"></div><hr class="sysHR">
     <h3>關係</h3><label>參與角色<select class="text_pole bgw-focus"></select></label>
     <div class="bgw-scroll"><table><thead><tr><th>對象 Y</th><th>X→Y 好感</th><th>X→Y 狀態</th><th>Y→X 好感</th><th>Y→X 狀態</th><th>親密度</th></tr></thead><tbody></tbody></table></div>
-    <h3>事件紀錄</h3><button class="menu_button bgw-clear">清空事件</button><div class="bgw-events"></div>
+    <button class="menu_button bgw-open-events">到事件紀錄本查看</button>
     <hr class="sysHR"><div class="bgw-row"><button class="menu_button bgw-export">匯出 JSON</button>
     <label class="menu_button">匯入 JSON<input type="file" class="bgw-import" accept=".json,application/json" hidden></label>
     <button class="menu_button bgw-reset">重置世界</button></div>
 </div>`;
 
-function downloadWorld(world) {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(world, null, 2)], { type: 'application/json' }));
+function download(content, type, filename) {
+    const url = URL.createObjectURL(new Blob([content], { type }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'background-world.json';
+    link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 0);
 }
@@ -485,18 +486,26 @@ function setupApiPane($api, s) {
     showSource();
 }
 
-async function openMainWindow(tab = 'relations') {
+async function openMainWindow(tab = 'graph') {
     if (redrawManager) return;
     const ctx = getContext(), s = settings(), $manager = $(managerHtml);
     const $window = $('<div class="bgw-window">'), $tabs = $('<div class="bgw-row">').appendTo($window);
     const $api = $(apiHtml);
-    $window.append($manager, $api);
-    function showTab(name) {
-        $manager.toggle(name === 'relations');
-        $api.toggle(name === 'api');
-        $tabs.children().each(function () { $(this).toggleClass('bgw-tab-active', this.value === name); });
+    const panes = { graph: $('<div>'), cards: $('<div>'), events: $('<div>'), relations: $manager, api: $api };
+    $window.append(...Object.values(panes));
+    const views = setupWorldViews(panes, ctx, s, showTab, worldChanged, download);
+    function renderActive() {
+        if (tab === 'relations') render();
+        else if (tab !== 'api') views[tab]();
     }
-    for (const [name, label] of [['relations', '角色與關係'], ['api', 'API 渠道']]) {
+    function showTab(name) {
+        tab = name;
+        for (const [key, $pane] of Object.entries(panes)) $pane.toggle(key === name);
+        $tabs.children().each(function () { $(this).toggleClass('bgw-tab-active', this.value === name); });
+        renderActive();
+    }
+    for (const [name, label] of [['graph', '關係圖'], ['cards', '角色狀態'], ['events', '事件紀錄本'],
+        ['relations', '角色與關係'], ['api', 'API 渠道']]) {
         $('<button class="menu_button">').val(name).text(label).appendTo($tabs).on('click', () => showTab(name));
     }
     const $focus = $manager.find('.bgw-focus'), $search = $manager.find('.bgw-search');
@@ -510,7 +519,7 @@ async function openMainWindow(tab = 'relations') {
                 setParticipant(s.world, avatar, name, $check.prop('checked'));
                 worldChanged();
             });
-            const $image = $('<img class="bgw-avatar" alt="" loading="lazy">').attr('src', ctx.getThumbnailUrl('avatar', avatar));
+            const $image = portrait(ctx, avatar);
             $list.append($('<label class="checkbox_label">').append($check, $image, document.createTextNode(name)));
         }
     }
@@ -524,21 +533,11 @@ async function openMainWindow(tab = 'relations') {
         for (const y of Object.keys(world.participants)) {
             if (x !== y) $rows.append(relationRow(s, x, y));
         }
-        const $events = $manager.find('.bgw-events').empty();
-        const display = avatar => world.participants[avatar]?.name ?? ctx.characters.find(c => c.avatar === avatar)?.name ?? avatar;
-        for (const event of [...world.events].reverse()) {
-            const $entry = $('<div>').append($('<b>').text(`第 ${event.turn} 輪｜${new Date(event.time).toLocaleString()}｜${display(event.a)}、${display(event.b)}`));
-            const $remove = $('<button class="menu_button">刪除</button>').on('click', () => {
-                world.events = world.events.filter(e => e.id !== event.id);
-                worldChanged();
-            });
-            $events.append($entry.append($('<div>').text(event.summary), $('<small>').text(describeChanges(world, event)), $remove));
-        }
     }
     $search.on('input', characters);
     $focus.on('change', render);
-    $manager.find('.bgw-clear').on('click', () => { s.world.events = []; worldChanged(); });
-    $manager.find('.bgw-export').on('click', () => downloadWorld(s.world));
+    $manager.find('.bgw-open-events').on('click', () => showTab('events'));
+    $manager.find('.bgw-export').on('click', () => download(JSON.stringify(s.world, null, 2), 'application/json', 'background-world.json'));
     $manager.find('.bgw-import').on('change', async function () {
         const file = this.files[0];
         if (!file) return;
@@ -562,13 +561,13 @@ async function openMainWindow(tab = 'relations') {
             worldChanged();
         }
     });
-    redrawManager = render;
+    redrawManager = renderActive;
     try {
         setupApiPane($api, s);
         showTab(tab);
-        render();
         await ctx.callGenericPopup($window, ctx.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: '關閉' });
     } finally {
+        views.close();
         profileRefresh++;
         $profilePane = undefined;
         redrawManager = undefined;

@@ -73,3 +73,95 @@
         align-items: stretch;
     }
 }
+
+.bgw-graph {
+    /* 好感的顏色有固定語意（粉＝心動、綠＝友好、紅＝敵意），不能隨主題變色 */
+    --bgw-love: #e05a8a;
+    --bgw-friend: #4caf7d;
+    --bgw-neutral: var(--SmartThemeBorderColor);
+    --bgw-hostile: #d9534f;
+    --bgw-ex: #8a8a8a;
+}
+
+.bgw-network {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+}
+
+.bgw-map {
+    width: 100%;
+    height: 520px;
+    user-select: none;
+}
+
+.bgw-node {
+    cursor: grab;
+    touch-action: none;
+}
+
+.bgw-node:active {
+    cursor: grabbing;
+}
+
+.bgw-node text, .bgw-heart {
+    text-anchor: middle;
+    fill: currentColor;
+}
+
+.bgw-ring {
+    stroke: var(--bgw-love);
+    fill: none;
+    stroke-width: 3;
+}
+
+.bgw-heart {
+    fill: var(--bgw-love);
+    pointer-events: none;
+}
+
+.bgw-legend span::before {
+    content: '';
+    display: inline-block;
+    vertical-align: middle;
+    width: 1em;
+}
+
+.bgw-love::before { border-bottom: solid var(--bgw-love); }
+.bgw-friend::before { border-bottom: solid var(--bgw-friend); }
+.bgw-neutral::before { border-bottom: solid var(--bgw-neutral); }
+.bgw-hostile::before { border-bottom: solid var(--bgw-hostile); }
+.bgw-ex::before { border-bottom: dashed var(--bgw-ex); }
+
+.bgw-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 5px;
+}
+
+.bgw-card, .bgw-info, .bgw-entry {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.bgw-card, .bgw-badge {
+    border: 1px solid var(--SmartThemeBorderColor);
+    padding: 5px;
+}
+
+.bgw-badge {
+    display: inline-block;
+    color: var(--SmartThemeQuoteColor);
+}
+
+.bgw-entry {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 5px;
+}
+
+@media (width < 700px) {
+    .bgw-network, .bgw-cards {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

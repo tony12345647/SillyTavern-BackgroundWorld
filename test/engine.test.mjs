@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults, describeChanges,
+    characterSummary, edgeTone, eventsToText, filterEvents, graphEdges,
     editRelation, extensionFolderName, intimacy, parseTickResponse, pickPairs, relation, setParticipant, validateWorld,
 } from '../engine.js';
 
@@ -216,4 +217,84 @@ test('匯入驗證接受含歷史角色的世界，拒絕錯誤結構、越界�
         assert.equal(result.ok, false);
         assert.ok(result.error);
     }
+});
+
+test('圖只連目前參與者，最低好感取雙向絕對值，保留交往與前任', () => {
+    const world = worldWith('a', 'b', 'c', 'd', 'e', 'f');
+    assert.deepEqual(graphEdges(world), []);
+    assert.equal(graphEdges(world, { hideStrangers: false }).length, 15);
+    editRelation(world, 'b', 'a', 'affinity', -30);
+    editRelation(world, 'a', 'c', 'status', 'dating');
+    editRelation(world, 'b', 'c', 'status', 'ex');
+    editRelation(world, 'd', 'a', 'intimacy', 1);
+    editRelation(world, 'e', 'a', 'status', 'friend');
+    editRelation(world, 'a', 'f', 'affinity', 90);
+    setParticipant(world, 'f', 'F', false);
+    assert.equal(graphEdges(world).length, 5);
+    const edges = graphEdges(world, { minAffinity: 30 });
+    assert.deepEqual(edges.map(e => [e.a, e.b]), [['a', 'b'], ['a', 'c'], ['b', 'c']]);
+    assert.deepEqual(edges[0], { a: 'a', b: 'b', ab: relation(world, 'a', 'b'), ba: relation(world, 'b', 'a'), intimacy: 0 });
+    assert.equal(graphEdges(world, { minAffinity: 31 }).length, 2);
+});
+
+test('狀態卡按單向好感取前三名，平均、事件和身分只計目前參與者', () => {
+    const world = worldWith('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'z');
+    for (const [id, value] of Object.entries({ b: 10, c: 40, d: 20, e: 30, f: -1, g: -2, h: -3, i: -4, z: 100 })) {
+        editRelation(world, 'a', id, 'affinity', value);
+    }
+    editRelation(world, 'b', 'a', 'status', 'dating');
+    editRelation(world, 'a', 'i', 'status', 'ex');
+    editRelation(world, 'd', 'a', 'status', 'crush');
+    editRelation(world, 'd', 'a', 'affinity', 13);
+    editRelation(world, 'z', 'a', 'status', 'crush');
+    editRelation(world, 'z', 'a', 'affinity', 100);
+    tick(world, {});
+    const { event } = tick(world, {}, {}, 'd', 'a');
+    tick(world, {}, {}, 'a', 'z');
+    setParticipant(world, 'z', 'Z', false);
+    const entry = id => ({ avatar: id, ...relation(world, 'a', id) });
+    assert.deepEqual(characterSummary(world, 'a'), {
+        partner: 'b', exes: ['i'], admirers: ['d'], receivedAverage: 2,
+        likes: ['c', 'e', 'd'].map(entry), dislikes: ['i', 'h', 'g'].map(entry), eventCount: 2, lastEvent: event,
+    });
+    assert.deepEqual(characterSummary(worldWith('a'), 'a'), {
+        partner: null, exes: [], likes: [], dislikes: [], admirers: [], receivedAverage: 0, eventCount: 0, lastEvent: null,
+    });
+});
+
+test('紀錄本可組合雙人、摘要、狀態與排序條件，保留移除角色歷史與來源順序', () => {
+    const world = worldWith('a', 'b', 'c');
+    const first = tick(world, { summary: 'Walk', status_a_to_b: 'friend' }).event;
+    const second = tick(world, { summary: 'WALK again', affinity_a_to_b: 4 }, {}, 'b', 'a').event;
+    const third = tick(world, { start_dating: true }, {}, 'c', 'a').event;
+    const fourth = tick(world, { status_b_to_a: 'crush' }, {}, 'c', 'b').event;
+    setParticipant(world, 'c', 'C', false);
+    assert.deepEqual(filterEvents(world, { avatar: 'a' }), [third, second, first]);
+    assert.deepEqual(filterEvents(world, { avatar: 'a', partner: 'b' }), [second, first]);
+    assert.deepEqual(filterEvents(world, { query: 'walk' }), [second, first]);
+    assert.deepEqual(filterEvents(world, { onlyStatusChanges: true }), [fourth, third, first]);
+    assert.deepEqual(filterEvents(world, { avatar: 'b', partner: 'a', query: 'walk', onlyStatusChanges: true }), [first]);
+    assert.deepEqual(filterEvents(world), [fourth, third, second, first]);
+    const ascending = filterEvents(world, { order: 'asc' });
+    assert.deepEqual(ascending, [first, second, third, fourth]);
+    assert.deepEqual(world.events, ascending);
+    assert.notEqual(world.events, ascending);
+});
+
+test('純文字依輪次共用當地時間標題，逐筆列出摘要、變化和歷史角色', () => {
+    const world = worldWith('a', 'b', 'c');
+    const records = [{ pair: 1, summary: '散步', affinity_a_to_b: 2 }, { pair: 2, summary: '看海' }];
+    applyTickResult(world, [{ a: 'a', b: 'b' }, { a: 'c', b: 'a' }], { ok: true, events: records, warnings: [] }, defaults, now);
+    tick(world, { summary: '重逢' });
+    setParticipant(world, 'c', 'C', false);
+    const time = new Date(now).toLocaleString();
+    assert.equal(eventsToText(world, world.events), `第 1 輪｜${time}\n- A × B：散步（A→B 好感 +2）\n- c × A：看海（無變化）\n\n第 2 輪｜${time}\n- A × B：重逢（無變化）`);
+    assert.equal(eventsToText(world, []), '');
+});
+
+test('圖例依單向好感分級，前任優先用虛線色', () => {
+    for (const [affinity, tone] of [[-20, 'hostile'], [-19, 'neutral'], [19, 'neutral'], [20, 'friend'], [59, 'friend'], [60, 'love']]) {
+        assert.equal(edgeTone({ affinity, status: 'friend' }), tone);
+    }
+    assert.equal(edgeTone({ affinity: 80, status: 'ex' }), 'ex');
 });
