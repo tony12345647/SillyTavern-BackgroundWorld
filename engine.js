@@ -4,12 +4,18 @@ export const statuses = Object.freeze({
 });
 
 export const defaults = Object.freeze({
+    autoUpdate: true,
     enabled: false, notifyOnTick: true, profileId: '', everyNTurns: 1, pairsPerTick: 2,
     maxTokens: 800, maxDeltaPerEvent: 10, datingThreshold: 60, allowMultipleDating: false,
     charInfoChars: 500, maxEvents: 300, injectEnabled: true, injectDepth: 4, injectRole: 0,
     injectMaxRelations: 8, injectMaxEvents: 5,
     tickPrompt: '你是 SillyTavern 背景世界的敘事者。使用者會提供數組角色（JSON），每組含雙方角色資料、A對B與B對A的單向好感（-100 到 100）與關係狀態、雙方共用的親密度（0 到 100），以及這一組最近的事件。\n請為每一組寫一件「在聊天之外、這段時間發生的」合理事件：\n- 符合雙方個性與目前關係，延續最近事件，不要突然轉變；\n- 好感是單向的：一方心動、另一方無感是正常的；可以有衝突、誤會、和好、曖昧、約會或親密互動；\n- 只有雙方都明顯喜歡對方時才設 start_dating:true；交往中的兩人發生嚴重決裂才設 break_up:true；\n- 每項數值變化不得超過 ±{{maxDelta}}，大多數事件應落在 ±1～5。',
 });
+
+export function extensionFolderName(moduleUrl) {
+    const match = new URL(moduleUrl).pathname.match(/\/third-party\/([^/]+)\//);
+    return match ? decodeURIComponent(match[1]) : '';
+}
 
 export function createWorld() {
     return { version: 1, turn: 0, participants: {}, relations: {}, pairs: {}, events: [] };

@@ -2,8 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults, describeChanges,
-    editRelation, intimacy, parseTickResponse, pickPairs, relation, setParticipant, validateWorld,
+    editRelation, extensionFolderName, intimacy, parseTickResponse, pickPairs, relation, setParticipant, validateWorld,
 } from '../engine.js';
+
+test('從插件網址取得資料夾名稱，解碼中文與空白、忽略查詢參數、略過非 third-party 路徑', () => {
+    const root = 'http://localhost/scripts/extensions/';
+    assert.equal(extensionFolderName(root + 'third-party/BackgroundWorld/index.js'), 'BackgroundWorld');
+    assert.equal(extensionFolderName(root + 'third-party/%E8%83%8C%E6%99%AF%20World/index.js'), '背景 World');
+    assert.equal(extensionFolderName(root + 'third-party/World/index.js?v=123'), 'World');
+    assert.equal(extensionFolderName(root + 'World/index.js?path=/third-party/World/'), '');
+});
 
 function worldWith(...avatars) {
     const world = createWorld();

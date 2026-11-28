@@ -1,13 +1,15 @@
-import { extension_settings, getContext } from '../../../extensions.js';
+import { extension_settings, extensionTypes, getContext } from '../../../extensions.js';
 import {
     applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults, describeChanges,
-    editRelation, intimacy, parseTickResponse, pickPairs, relation, setParticipant, statuses, validateWorld,
+    editRelation, extensionFolderName, intimacy, parseTickResponse, pickPairs, relation, setParticipant, statuses, validateWorld,
 } from './engine.js';
 
 const MODULE_NAME = 'backgroundWorld';
 const INJECT_KEY = 'BACKGROUND_WORLD';
 const LOG = '[背景世界]';
 const ERROR_INTERVAL = 60_000;
+const VERSION_URL = '/api/extensions/version';
+const UPDATE_URL = '/api/extensions/update';
 const IN_CHAT = 1;
 const numericControls = {
     everyNTurns: ['每幾輪推進', 1, Number.MAX_SAFE_INTEGER], pairsPerTick: ['每輪互動組數', 1, Number.MAX_SAFE_INTEGER],
@@ -20,6 +22,7 @@ const defaultSettings = { ...defaults, world: createWorld() };
 const lastErrors = new Map();
 let messageCount = 0, running = false, profileRefresh = 0, worldRevision = 0;
 let $panel, redrawManager;
+let checkingUpdate = false;
 
 function settings() {
     if (!extension_settings[MODULE_NAME]) extension_settings[MODULE_NAME] = structuredClone(defaultSettings);
@@ -61,6 +64,58 @@ function reportError(message, error) {
     if (Date.now() - (lastErrors.get(message) ?? -Infinity) >= ERROR_INTERVAL) {
         lastErrors.set(message, Date.now());
         toastr.error(message);
+    }
+}
+
+async function readExtensionResponse(response) {
+    if (!response.ok) throw new Error(response.status + ' ' + await response.text());
+    return response.json();
+}
+
+async function checkForUpdate(manual) {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    const $button = $panel.find('.bgw-update').prop('disabled', true).text('檢查中…');
+    const $state = $panel.find('.bgw-update-state');
+    try {
+        const extensionName = extensionFolderName(import.meta.url);
+        if (!extensionName) {
+            $state.text('無法判斷插件資料夾，略過自動更新');
+            return;
+        }
+        const global = extensionTypes['third-party/' + extensionName] === 'global';
+        const request = {
+            method: 'POST', headers: getContext().getRequestHeaders(),
+            body: JSON.stringify({ extensionName, global }),
+        };
+        const version = await readExtensionResponse(await fetch(VERSION_URL, request));
+        if (version.currentCommitHash === '') {
+            $state.text('手動安裝的版本無法自動更新，請用『安裝擴充功能』貼上 GitHub 網址重新安裝');
+            return;
+        }
+        if (version.isUpToDate) {
+            const message = '已是最新版（' + version.currentCommitHash.slice(0, 7) + '）';
+            $state.text(message);
+            if (manual) toastr.info(message);
+            return;
+        }
+        const response = await fetch(UPDATE_URL, request);
+        if (response.status === 403) {
+            $state.text('有新版本，但全域擴充需要管理員更新');
+            return;
+        }
+        const { shortCommitHash } = await readExtensionResponse(response);
+        const message = `背景世界已更新到 ${shortCommitHash}，請重新整理頁面以套用新版`;
+        $state.text(message);
+        toastr.success(message);
+    } catch (error) {
+        const message = '檢查更新失敗';
+        $state.text(message);
+        if (manual) reportError(message, error);
+        else console.error(LOG, error);
+    } finally {
+        checkingUpdate = false;
+        $button.prop('disabled', false).text('檢查更新');
     }
 }
 
@@ -195,6 +250,10 @@ const panelHtml = `
         <label>提示詞模板<textarea class="text_pole" name="tickPrompt" rows="4"></textarea></label>
         <div class="bgw-row"><button class="menu_button bgw-manage">開啟關係管理</button><button class="menu_button bgw-tick">立即推進一輪</button></div>
         <div class="bgw-state" role="status"></div>
+        <hr class="sysHR">
+        <label class="checkbox_label"><input type="checkbox" name="autoUpdate">啟動時自動更新</label>
+        <button class="menu_button bgw-update">檢查更新</button>
+        <div class="bgw-update-state" role="status"></div>
     </div>
 </div></div>`;
 
@@ -340,6 +399,7 @@ jQuery(() => {
         refreshInjection();
     });
     $panel.find('.bgw-state').text('第 ' + s.world.turn + ' 輪');
+    $panel.find('.bgw-update').on('click', () => checkForUpdate(true).catch(error => reportError('檢查更新失敗', error)));
     $panel.find('.bgw-manage').on('click', () => openManager().catch(error => reportError('無法開啟關係管理。', error)));
     $panel.find('.bgw-tick').on('click', () => runTick().catch(error => reportError('背景世界推進失敗。', error)));
     const { eventSource, eventTypes } = ctx;
@@ -355,4 +415,5 @@ jQuery(() => {
     }));
     refreshProfiles();
     refreshInjection();
+    if (s.autoUpdate) checkForUpdate(false).catch(error => console.error(LOG, error));
 });
