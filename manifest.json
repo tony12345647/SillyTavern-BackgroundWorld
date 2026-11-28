@@ -1,0 +1,11 @@
+{
+    "display_name": "背景世界 (Background World)",
+    "loading_order": 101,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "tony12345647",
+    "version": "1.0.0",
+    "auto_update": true
+}

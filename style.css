@@ -1,0 +1,30 @@
+.bgw-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.bgw-number {
+    width: 4.5em;
+}
+
+.bgw-manager {
+    text-align: start;
+}
+
+.bgw-characters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.bgw-avatar {
+    width: 2em;
+    height: 2em;
+    object-fit: cover;
+}
+
+.bgw-scroll {
+    overflow-x: auto;
+}
