@@ -1,4 +1,5 @@
 import { extension_settings, extensionTypes, getContext } from '../../../extensions.js';
+import { createChannel, listModels, normalizeChannel, reasoningEfforts, requestChannel } from './api.js';
 import {
     applyTickResult, buildInjectionText, buildTickMessages, clamp, createWorld, defaults, describeChanges,
     editRelation, extensionFolderName, intimacy, parseTickResponse, pickPairs, relation, setParticipant, statuses, validateWorld,
@@ -10,6 +11,7 @@ const LOG = '[背景世界]';
 const ERROR_INTERVAL = 60_000;
 const VERSION_URL = '/api/extensions/version';
 const UPDATE_URL = '/api/extensions/update';
+const GENERATE_URL = '/api/backends/chat-completions/generate';
 const IN_CHAT = 1;
 const numericControls = {
     everyNTurns: ['每幾輪推進', 1, Number.MAX_SAFE_INTEGER], pairsPerTick: ['每輪互動組數', 1, Number.MAX_SAFE_INTEGER],
@@ -21,7 +23,7 @@ const numericControls = {
 const defaultSettings = { ...defaults, world: createWorld() };
 const lastErrors = new Map();
 let messageCount = 0, running = false, profileRefresh = 0, worldRevision = 0;
-let $panel, redrawManager;
+let $panel, redrawManager, $profilePane;
 let checkingUpdate = false;
 
 function settings() {
@@ -35,6 +37,11 @@ function settings() {
         current[key] = current[key] !== '' && Number.isFinite(value) ? clamp(value, min, max) : defaults[key];
     }
     current.injectRole = clamp(Number(current.injectRole) || 0, 0, 2);
+    current.apiSource = current.apiSource === 'profile' ? 'profile' : 'channel';
+    current.channels = current.channels.map(normalizeChannel);
+    if (!current.channels.some(channel => channel.id === current.activeChannelId)) {
+        current.activeChannelId = current.channels[0]?.id ?? '';
+    }
     return current;
 }
 
@@ -63,7 +70,7 @@ function reportError(message, error) {
     console.error(LOG, error);
     if (Date.now() - (lastErrors.get(message) ?? -Infinity) >= ERROR_INTERVAL) {
         lastErrors.set(message, Date.now());
-        toastr.error(message);
+        toastr.error(message, '', { escapeHtml: true });
     }
 }
 
@@ -127,8 +134,9 @@ async function supportedProfiles() {
 
 async function refreshProfiles() {
     const version = ++profileRefresh;
-    const $select = $panel.find('[name="profileId"]');
-    const $reason = $panel.find('.bgw-profile-reason');
+    if (!$profilePane || settings().apiSource !== 'profile') return;
+    const $select = $profilePane.find('[name="profileId"]');
+    const $reason = $profilePane.find('.bgw-profile-reason');
     try {
         const profiles = await supportedProfiles();
         if (version !== profileRefresh) return;
@@ -156,6 +164,12 @@ async function characterInfo(ctx, avatar) {
     return character && { name: character.name, info: [character.description, character.personality].filter(Boolean).join('\n') };
 }
 
+function sendChannel(channel, messages) {
+    return requestChannel(channel, messages, {
+        generateUrl: GENERATE_URL, headers: getContext().getRequestHeaders(), fetch: window.fetch.bind(window),
+    });
+}
+
 async function runTick() {
     if (running) return;
     running = true;
@@ -165,10 +179,16 @@ async function runTick() {
     try {
         const ctx = getContext(), s = settings(), revision = worldRevision;
         const options = { ...s };
-        failure = '連線設定檔管理器無法使用，請確認已啟用。';
-        const profiles = await supportedProfiles();
-        if (!options.profileId || !profiles.some(p => p.id === options.profileId)) {
-            failure = options.profileId ? '找不到可用的連線設定檔，請重新選擇。' : '請先選擇背景世界的連線設定檔。';
+        const channel = options.channels.find(entry => entry.id === options.activeChannelId);
+        if (options.apiSource === 'profile') {
+            failure = '連線設定檔管理器無法使用，請確認已啟用。';
+            const profiles = await supportedProfiles();
+            if (!options.profileId || !profiles.some(p => p.id === options.profileId)) {
+                failure = options.profileId ? '找不到可用的連線設定檔，請重新選擇。' : '請先選擇背景世界的連線設定檔。';
+                throw new Error(failure);
+            }
+        } else if (!channel?.url || !channel.model) {
+            failure = '請先在背景世界主視窗的『API 渠道』設定渠道與模型。';
             throw new Error(failure);
         }
         failure = '無法讀取背景世界的角色資料。';
@@ -191,11 +211,18 @@ async function runTick() {
             return;
         }
         const messages = buildTickMessages(s.world, inputs, options);
-        failure = '背景世界的 API 請求失敗，請檢查連線設定檔。';
-        const response = await ctx.ConnectionManagerRequestService.sendRequest(options.profileId, messages, options.maxTokens,
-            { stream: false, extractData: true, includePreset: true });
+        let content;
+        if (options.apiSource === 'profile') {
+            failure = '背景世界的 API 請求失敗，請檢查連線設定檔。';
+            const response = await ctx.ConnectionManagerRequestService.sendRequest(options.profileId, messages, options.maxTokens,
+                { stream: false, extractData: true, includePreset: true });
+            content = response.content;
+        } else {
+            failure = '背景世界的 API 請求失敗：';
+            content = await sendChannel(channel, messages);
+        }
         failure = '無法解析背景世界的回應，請檢查模型輸出。';
-        const parsed = parseTickResponse(response.content, inputs.length);
+        const parsed = parseTickResponse(content, inputs.length);
         if (!parsed.ok) throw parsed.cause;
         if (revision !== worldRevision) {
             $state.text('世界資料已變更，本輪結果已捨棄。');
@@ -213,6 +240,7 @@ async function runTick() {
         $state.text(`第 ${next.turn} 輪｜${now.toLocaleString()}｜新增 ${added.length} 件事｜警告 ${parsed.warnings.length}`);
         if (s.notifyOnTick) toastr.info('背景世界：新增 ' + added.length + ' 件事');
     } catch (error) {
+        if (failure === '背景世界的 API 請求失敗：') failure += error.message;
         $state.text(failure);
         reportError(failure, error);
     } finally {
@@ -239,8 +267,7 @@ const panelHtml = `
     <div class="inline-drawer-content">
         <label class="checkbox_label"><input type="checkbox" name="enabled">啟用</label>
         <label class="checkbox_label"><input type="checkbox" name="notifyOnTick">推進時提示</label>
-        <label>連線設定檔<select class="text_pole" name="profileId"></select></label>
-        <div class="bgw-profile-reason"></div><hr class="sysHR">
+        <hr class="sysHR">
         ${Object.entries(numericControls).map(([key, [label, min, max]]) =>
             `<label class="bgw-row">${label}<input class="text_pole bgw-number" type="number" name="${key}" min="${min}" max="${max}"></label>`).join('')}
         <label class="checkbox_label"><input type="checkbox" name="allowMultipleDating">允許多重交往</label>
@@ -248,7 +275,7 @@ const panelHtml = `
         <label class="checkbox_label"><input type="checkbox" name="injectEnabled">注入開關</label>
         <label>注入角色<select class="text_pole" name="injectRole"><option value="0">system</option><option value="1">user</option><option value="2">assistant</option></select></label>
         <label>提示詞模板<textarea class="text_pole" name="tickPrompt" rows="4"></textarea></label>
-        <div class="bgw-row"><button class="menu_button bgw-manage">開啟關係管理</button><button class="menu_button bgw-tick">立即推進一輪</button></div>
+        <div class="bgw-row"><button class="menu_button bgw-manage">開啟背景世界</button><button class="menu_button bgw-tick">立即推進一輪</button></div>
         <div class="bgw-state" role="status"></div>
         <hr class="sysHR">
         <label class="checkbox_label"><input type="checkbox" name="autoUpdate">啟動時自動更新</label>
@@ -310,8 +337,168 @@ function relationRow(s, x, y) {
     return $row;
 }
 
-async function openManager() {
+const apiHtml = `
+<div class="bgw-api">
+    <h3>API 來源</h3>
+    <label class="checkbox_label"><input type="radio" name="bgw-source" value="channel">自訂 API 渠道（OpenAI 相容，例如 OpenCode）</label>
+    <label class="checkbox_label"><input type="radio" name="bgw-source" value="profile">ST 連線設定檔</label>
+    <div class="bgw-profile">
+        <label>連線設定檔<select class="text_pole" name="profileId"></select></label>
+        <div class="bgw-profile-reason"></div>
+    </div>
+    <div class="bgw-channels"><div class="bgw-channel-list">
+        <div class="bgw-channel-names"></div><button class="menu_button bgw-add">新增渠道</button>
+        <button class="menu_button bgw-delete">刪除</button><button class="menu_button bgw-activate">設為使用中</button>
+    </div><div class="bgw-editor"></div></div>
+</div>`;
+
+const editorHtml = `
+<label>渠道名<input class="text_pole" name="name"></label>
+<label>API 地址<input class="text_pole" name="url"></label>
+<div class="bgw-row"><label>API 金鑰<input class="text_pole" name="key" type="password" autocomplete="off"></label>
+    <button class="menu_button fa-solid fa-eye bgw-eye" aria-label="顯示金鑰"></button></div>
+<div class="bgw-row"><label>模型<input class="text_pole" name="model" list="bgw-models"></label><datalist id="bgw-models"></datalist>
+    <button class="menu_button fa-solid fa-rotate bgw-models" aria-label="重新整理模型"></button></div>
+<div class="bgw-row"><label>溫度<input class="text_pole" type="number" name="temperature" step="0.01"></label>
+    <label>最大 token<input class="text_pole" type="number" name="maxTokens"></label></div>
+<div class="bgw-row"><label>超時(秒)<input class="text_pole" type="number" name="timeoutSec"></label>
+    <label>思考強度<select class="text_pole" name="reasoningEffort"></select></label></div>
+<button class="menu_button bgw-test">測試連線</button><div class="bgw-test-result" role="status"></div>`;
+
+function setupApiPane($api, s) {
+    const $names = $api.find('.bgw-channel-names'), $editor = $api.find('.bgw-editor');
+    let selectedId = s.activeChannelId, modelRequest = 0;
+    const pendingTests = new Set();
+    const selected = () => s.channels.find(channel => channel.id === selectedId);
+    function renderNames() {
+        $names.empty();
+        for (const channel of s.channels) {
+            const active = channel.id === s.activeChannelId;
+            $('<button class="menu_button">').text(channel.name + (active ? '（使用中）' : ''))
+                .toggleClass('bgw-tab-active', channel.id === selectedId).appendTo($names).on('click', () => {
+                    selectedId = channel.id;
+                    renderEditor();
+                });
+        }
+        if (!s.channels.length) $names.text('尚未設定渠道');
+        $api.find('.bgw-delete, .bgw-activate').toggle(Boolean(selected()));
+        $api.find('.bgw-activate').prop('disabled', selectedId === s.activeChannelId);
+    }
+    function renderEditor() {
+        modelRequest++;
+        renderNames();
+        const channel = selected();
+        $editor.empty().toggle(Boolean(channel));
+        if (!channel) return;
+        $editor.html(editorHtml);
+        const $effort = $editor.find('[name="reasoningEffort"]');
+        for (const effort of reasoningEfforts) $effort.append(new Option(effort, effort));
+        $editor.find('[name]').each(function () { this.value = channel[this.name]; });
+        $editor.find('.bgw-test').prop('disabled', pendingTests.has(channel.id));
+    }
+    $editor.on('input change', '[name]', function (event) {
+        const index = s.channels.findIndex(channel => channel.id === selectedId);
+        const channel = normalizeChannel({ ...s.channels[index], [this.name]: this.value });
+        s.channels[index] = channel;
+        // 編輯中保留小數點與空格，完成欄位後顯示實際儲存值。
+        if (event.type === 'change') this.value = channel[this.name];
+        if (this.name === 'name') renderNames();
+        if (this.name === 'url' || this.name === 'key') {
+            modelRequest++;
+            $editor.find('datalist').empty();
+        }
+        save();
+    });
+    $editor.on('click', '.bgw-eye', function () {
+        const $key = $editor.find('[name="key"]'), reveal = $key.attr('type') === 'password';
+        $key.attr('type', reveal ? 'text' : 'password');
+        $(this).toggleClass('fa-eye', !reveal).toggleClass('fa-eye-slash', reveal).attr('aria-label', reveal ? '隱藏金鑰' : '顯示金鑰');
+    });
+    $editor.on('click', '.bgw-models', async () => {
+        const version = ++modelRequest;
+        try {
+            const ids = await listModels(selected(), { fetch: window.fetch.bind(window) });
+            if (version !== modelRequest || !$editor[0].isConnected) return;
+            const $list = $editor.find('datalist').empty();
+            for (const id of ids) $list.append(new Option(id, id));
+            toastr.success(`取得 ${ids.length} 個模型`);
+        } catch (error) {
+            if (version === modelRequest && $editor[0].isConnected) toastr.error(error.message + '，可手動輸入模型。', '', { escapeHtml: true });
+        }
+    });
+    $editor.on('click', '.bgw-test', async function () {
+        const channel = selected(), start = Date.now();
+        pendingTests.add(channel.id);
+        $(this).prop('disabled', true);
+        $editor.find('.bgw-test-result').empty();
+        let result;
+        try {
+            const reply = await sendChannel(channel, [{ role: 'user', content: '請只回覆「OK」' }]);
+            result = `成功（${((Date.now() - start) / 1000).toFixed(1)} 秒）：${Array.from(reply).slice(0, 50).join('')}`;
+        } catch (error) {
+            result = '測試連線失敗：' + error.message;
+        } finally {
+            pendingTests.delete(channel.id);
+            if (selectedId === channel.id) {
+                $editor.find('.bgw-test-result').text(result);
+                $editor.find('.bgw-test').prop('disabled', false);
+            }
+        }
+    });
+    $api.find('.bgw-add').on('click', () => {
+        const channel = createChannel();
+        s.channels.push(channel);
+        selectedId = channel.id;
+        if (!s.activeChannelId) s.activeChannelId = selectedId;
+        save();
+        renderEditor();
+    });
+    $api.find('.bgw-delete').on('click', async () => {
+        const id = selectedId, ctx = getContext();
+        const answer = await ctx.Popup.show.confirm('刪除渠道', '確定刪除選中的渠道？');
+        if (answer !== ctx.POPUP_RESULT.AFFIRMATIVE) return;
+        s.channels = s.channels.filter(channel => channel.id !== id);
+        selectedId = settings().activeChannelId;
+        save();
+        renderEditor();
+    });
+    $api.find('.bgw-activate').on('click', () => {
+        s.activeChannelId = selectedId;
+        save();
+        renderNames();
+    });
+    $profilePane = $api.find('.bgw-profile');
+    $profilePane.find('select').on('change', function () { s.profileId = this.value; save(); });
+    function showSource() {
+        const profile = s.apiSource === 'profile';
+        $api.find('[name="bgw-source"]').val([s.apiSource]);
+        $profilePane.toggle(profile);
+        $api.find('.bgw-channels').toggle(!profile);
+        refreshProfiles();
+    }
+    $api.find('[name="bgw-source"]').on('change', function () {
+        s.apiSource = this.value;
+        save();
+        showSource();
+    });
+    renderEditor();
+    showSource();
+}
+
+async function openMainWindow(tab = 'relations') {
+    if (redrawManager) return;
     const ctx = getContext(), s = settings(), $manager = $(managerHtml);
+    const $window = $('<div class="bgw-window">'), $tabs = $('<div class="bgw-row">').appendTo($window);
+    const $api = $(apiHtml);
+    $window.append($manager, $api);
+    function showTab(name) {
+        $manager.toggle(name === 'relations');
+        $api.toggle(name === 'api');
+        $tabs.children().each(function () { $(this).toggleClass('bgw-tab-active', this.value === name); });
+    }
+    for (const [name, label] of [['relations', '角色與關係'], ['api', 'API 渠道']]) {
+        $('<button class="menu_button">').val(name).text(label).appendTo($tabs).on('click', () => showTab(name));
+    }
     const $focus = $manager.find('.bgw-focus'), $search = $manager.find('.bgw-search');
     function characters() {
         const $list = $manager.find('.bgw-characters').empty();
@@ -377,9 +564,13 @@ async function openManager() {
     });
     redrawManager = render;
     try {
+        setupApiPane($api, s);
+        showTab(tab);
         render();
-        await ctx.callGenericPopup($manager, ctx.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: '關閉' });
+        await ctx.callGenericPopup($window, ctx.POPUP_TYPE.TEXT, '', { wide: true, large: true, okButton: '關閉' });
     } finally {
+        profileRefresh++;
+        $profilePane = undefined;
         redrawManager = undefined;
     }
 }
@@ -400,7 +591,10 @@ jQuery(() => {
     });
     $panel.find('.bgw-state').text('第 ' + s.world.turn + ' 輪');
     $panel.find('.bgw-update').on('click', () => checkForUpdate(true).catch(error => reportError('檢查更新失敗', error)));
-    $panel.find('.bgw-manage').on('click', () => openManager().catch(error => reportError('無法開啟關係管理。', error)));
+    const openWindow = () => openMainWindow().catch(error => reportError('無法開啟背景世界。', error));
+    $panel.find('.bgw-manage').on('click', openWindow);
+    $('<div class="list-group-item flex-container flexGap5"><div class="fa-solid fa-earth-asia extensionsMenuExtensionButton"></div>背景世界</div>')
+        .appendTo('#extensionsMenu').on('click', openWindow);
     $panel.find('.bgw-tick').on('click', () => runTick().catch(error => reportError('背景世界推進失敗。', error)));
     const { eventSource, eventTypes } = ctx;
     eventSource.on(eventTypes.MESSAGE_RECEIVED, onMessage);
@@ -413,7 +607,10 @@ jQuery(() => {
         name: 'bgworld-tick', helpString: '立即推進一輪背景世界。',
         callback: async () => { await runTick(); return ''; },
     }));
-    refreshProfiles();
+    ctx.SlashCommandParser.addCommandObject(ctx.SlashCommand.fromProps({
+        name: 'bgworld', helpString: '開啟背景世界主視窗。',
+        callback: async () => { await openWindow(); return ''; },
+    }));
     refreshInjection();
     if (s.autoUpdate) checkForUpdate(false).catch(error => console.error(LOG, error));
 });

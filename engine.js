@@ -5,6 +5,7 @@ export const statuses = Object.freeze({
 
 export const defaults = Object.freeze({
     autoUpdate: true,
+    apiSource: 'channel', channels: [], activeChannelId: '',
     enabled: false, notifyOnTick: true, profileId: '', everyNTurns: 1, pairsPerTick: 2,
     maxTokens: 800, maxDeltaPerEvent: 10, datingThreshold: 60, allowMultipleDating: false,
     charInfoChars: 500, maxEvents: 300, injectEnabled: true, injectDepth: 4, injectRole: 0,

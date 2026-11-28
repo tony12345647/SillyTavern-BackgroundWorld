@@ -28,3 +28,48 @@
 .bgw-scroll {
     overflow-x: auto;
 }
+
+.bgw-window {
+    text-align: start;
+}
+
+.bgw-tab-active {
+    color: var(--SmartThemeQuoteColor);
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+.bgw-channels {
+    display: flex;
+    align-items: flex-start;
+}
+
+.bgw-channel-list {
+    flex: 1;
+    min-width: 0;
+}
+
+.bgw-editor {
+    flex: 3;
+    min-width: 0;
+}
+
+.bgw-channel-names .menu_button {
+    width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.bgw-editor > label {
+    display: block;
+}
+
+.bgw-editor .bgw-row > label {
+    flex: 1;
+    min-width: 0;
+}
+
+@media (width < 700px) {
+    .bgw-channels {
+        flex-direction: column;
+        align-items: stretch;
+    }
+}
